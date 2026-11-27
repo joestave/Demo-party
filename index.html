@@ -1,99 +1,135 @@
 <!doctype html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>لوحة الإدارة</title><link rel="stylesheet" href="style.css"><script src="common.js"></script></head>
+<title>حجز التذاكر</title><link rel="stylesheet" href="style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script src="common.js"></script></head>
 <body><div class="wrap">
-<header class="top"><div class="brand">TICKETING PLATFORM / ADMIN<b>لوحة الإدارة</b></div>
-<nav class="nav"><a class="btn" href="site.html">الموقع الرئيسي</a><button id="lo" onclick="logout()" style="display:none">خروج</button></nav></header>
+<header class="top"><div class="brand">TICKETING PLATFORM<b>حجز التذاكر</b></div>
+<nav class="nav"><a class="btn" href="#/">الحفلات</a><a class="btn" href="#/tickets">تذاكري</a><a class="btn" href="admin.html">لوحة الإدارة</a></nav></header>
 <main id="app"></main></div>
 <script>
-const app = document.getElementById('app'), $ = (id) => document.getElementById(id);
-let tab = 'overview', filter = 'pending', editing = null;
-const authed = () => sessionStorage.getItem('tp_admin') === '1';
-function logout() { sessionStorage.removeItem('tp_admin'); render(); }
-function login() { if ($('pin').value === load().pin) { sessionStorage.setItem('tp_admin', '1'); render(); } else alert('الرقم السري غلط.'); }
-window.addEventListener('storage', () => { if (authed() && tab !== 'events' && tab !== 'settings' && tab !== 'scan') render(); });
+const app = document.getElementById('app');
+let st = { floor: 'main', sel: [], name: '', phone: '', timer: null };
+const $ = (id) => document.getElementById(id);
+const clearTimer = () => { if (st.timer) clearInterval(st.timer); st.timer = null; };
 
-function render() {
-  $('lo').style.display = authed() ? '' : 'none';
-  if (!authed()) { app.innerHTML = `<section class="panel" style="max-width:380px;margin:40px auto"><h2>تسجيل الدخول</h2><label>الرقم السري<input id="pin" type="password" onkeydown="if(event.key==='Enter')login()" autofocus></label><button class="primary full" onclick="login()">دخول</button><p class="small muted">الرقم الافتراضي: 1234 (غيّره من الإعدادات).</p></section>`; return; }
-  const tabs = [['overview', 'نظرة عامة'], ['orders', 'الطلبات'], ['events', 'الفعاليات والأسعار'], ['scan', 'الماسح'], ['settings', 'الإعدادات وبيانات الدفع']];
-  app.innerHTML = `<div class="tabs">${tabs.map(([k, l]) => `<button class="tab ${tab === k ? 'active' : ''}" onclick="tab='${k}';editing=null;render()">${l}</button>`).join('')}</div><div id="view"></div>`;
-  ({ overview, orders, events, scan, settings })[tab]();
+function route() {
+  clearTimer();
+  const [, page, id] = (location.hash || '#/').split('/');
+  if (page === 'event') return eventView(id);
+  if (page === 'order') return orderView(id);
+  if (page === 'tickets') return ticketsView();
+  return home();
 }
-function overview() {
-  const db = load(), by = (s) => db.orders.filter((o) => effStatus(o) === s);
-  const rev = by('approved').reduce((s, o) => s + o.total, 0), tix = by('approved').reduce((s, o) => s + o.seats.length, 0);
-  $('view').innerHTML = `<div class="stats">
-    <div class="card stat"><span class="muted">الفعاليات</span><strong>${db.events.length}</strong></div>
-    <div class="card stat"><span class="muted">طلبات تنتظر المراجعة</span><strong>${by('pending').length}</strong></div>
-    <div class="card stat"><span class="muted">تذاكر مؤكدة</span><strong>${tix}</strong></div>
-    <div class="card stat"><span class="muted">الإيراد المؤكد</span><strong>${egp(rev)}</strong></div></div>
-    <div class="notice">البيانات محفوظة في المتصفح (localStorage). افتح الموقع الرئيسي واحجز، وبعدين ارجع هنا للطلبات وأكّد الدفع.</div>
-    <button class="danger" onclick="if(confirm('تمسح كل البيانات وترجع للبداية؟')){localStorage.removeItem(KEY);render()}">مسح كل بيانات التجربة</button>`;
-}
-function orders() {
-  const db = load(), list = db.orders.filter((o) => filter === 'all' || effStatus(o) === filter).sort((a, b) => b.createdAt - a.createdAt);
-  $('view').innerHTML = `<div class="tabs">${[['pending', 'قيد المراجعة'], ['approved', 'مؤكدة'], ['rejected', 'مرفوضة'], ['hold', 'محجوزة مؤقتًا'], ['all', 'الكل']].map(([k, l]) => `<button class="tab ${filter === k ? 'active' : ''}" onclick="filter='${k}';orders()">${l}</button>`).join('')}</div>
-  <div class="panel tablewrap">${list.length ? `<table><tr><th>الكود</th><th>الحفلة</th><th>العميل</th><th>المقاعد</th><th>المبلغ</th><th>الدفع</th><th>الحالة</th><th></th></tr>
-  ${list.map((o) => { const ev = db.events.find((e) => e.id === o.eventId) || { name: '—' }, s = effStatus(o);
-    return `<tr><td>${o.id}</td><td>${esc(ev.name)}</td><td>${esc(o.name)}<div dir="ltr" class="muted">${esc(o.phone)}</div></td><td>${o.seats.map((x) => `<div class="small">${seatLabel(x)}</div>`).join('')}</td><td>${egp(o.total)}</td>
-    <td>${o.method ? (o.method === 'cash' ? 'كاش/محفظة' : 'انستا باي') : '—'}<div dir="ltr" class="muted">${esc(o.ref)}</div></td><td><span class="badge b-${s}">${statusLabel[s]}</span></td>
-    <td>${s === 'pending' ? `<button class="ok" onclick="decide('${o.id}',true)">تأكيد</button> <button class="danger" onclick="decide('${o.id}',false)">رفض</button>` : ''}</td></tr>`; }).join('')}</table>` : '<p class="muted">لا توجد طلبات.</p>'}</div>`;
-}
-function decide(id, yes) {
-  const db = load(), o = db.orders.find((x) => x.id === id);
-  if (yes) { o.status = 'approved'; o.approvedAt = Date.now(); o.tickets = o.seats.map((seat) => ({ seat, code: rid(10, 'TKT-'), used: false, usedAt: null })); }
-  else { const r = prompt('سبب الرفض (اختياري):'); if (r === null) return; o.status = 'rejected'; o.reason = r; }
-  save(db); orders();
-}
-function events() {
+window.addEventListener('hashchange', () => { st.sel = []; route(); });
+window.addEventListener('storage', () => { if ((location.hash || '#/').startsWith('#/event')) { /* keep selection, refresh taken seats */ drawMap(); } else route(); });
+
+function home() {
   const db = load();
-  if (editing !== null) {
-    const e = editing === 'new' ? { id: rid(5, 'ev'), name: '', artist: '', venue: '', startsAt: new Date(Date.now() + 7 * 864e5).toISOString(), poster: '', status: 'draft', prices: { main: 500, upper: 300 }, max: 6 } : db.events.find((x) => x.id === editing);
-    const local = new Date(new Date(e.startsAt).getTime() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
-    $('view').innerHTML = `<section class="panel" style="max-width:720px"><h2>${editing === 'new' ? 'فعالية جديدة' : 'تعديل الفعالية'}</h2>
-    <label>اسم الحفلة<input id="f_name" value="${esc(e.name)}"></label><div class="two"><label>الفنان<input id="f_artist" value="${esc(e.artist)}"></label><label>المكان<input id="f_venue" value="${esc(e.venue)}"></label></div>
-    <div class="two"><label>الموعد<input id="f_date" type="datetime-local" value="${local}"></label><label>الحالة<select id="f_status"><option value="draft" ${e.status === 'draft' ? 'selected' : ''}>مسودة (مخفية)</option><option value="published" ${e.status === 'published' ? 'selected' : ''}>منشورة</option></select></label></div>
-    <div class="two"><label>سعر الصالة الرئيسية (ج.م)<input id="f_pm" type="number" min="0" value="${e.prices.main}"></label><label>سعر البلكون (ج.م)<input id="f_pu" type="number" min="0" value="${e.prices.upper}"></label></div>
-    <div class="two"><label>الحد الأقصى للتذاكر في الطلب<input id="f_max" type="number" min="1" max="20" value="${e.max}"></label><label>رابط صورة الحفلة (اختياري)<input id="f_poster" dir="ltr" value="${esc(e.poster)}"></label></div>
-    <button class="primary" onclick="saveEvent('${e.id}')">حفظ</button> <button onclick="editing=null;events()">إلغاء</button></section>`;
-    return;
-  }
-  $('view').innerHTML = `<button class="primary" onclick="editing='new';events()">+ فعالية جديدة</button><div class="panel tablewrap" style="margin-top:14px"><table><tr><th>الحفلة</th><th>الموعد</th><th>الأسعار</th><th>الحالة</th><th></th></tr>
-  ${db.events.map((e) => `<tr><td>${esc(e.name)}<div class="muted">${esc(e.artist)}</div></td><td>${fmtDate(e.startsAt)}</td><td>رئيسية ${egp(e.prices.main)}<br>بلكون ${egp(e.prices.upper)}</td><td>${e.status === 'published' ? 'منشورة' : 'مسودة'}</td>
-  <td><button onclick="editing='${e.id}';events()">تعديل</button> <button class="danger" onclick="delEvent('${e.id}')">حذف</button></td></tr>`).join('')}</table></div>`;
+  const evs = db.events.filter((e) => e.status === 'published').sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  app.innerHTML = `<section class="panel"><p class="muted">حفلات وفعاليات مباشرة</p><h1>لحظات لا تُنسى، تبدأ بتذكرة.</h1><p class="muted">اختار الحفل، شوف الأسعار والمواعيد، واحجز مقعدك.</p></section>
+  <h2 style="margin-top:22px">الحفلات القادمة</h2>
+  ${evs.length ? '' : '<p class="muted">لا توجد حفلات منشورة حاليًا. أضف حفلة من لوحة الإدارة.</p>'}
+  <div class="grid">${evs.map((e) => `<div class="card ev" onclick="location.hash='#/event/${e.id}'">
+    <div class="poster" style="${e.poster ? `background-image:url('${esc(e.poster)}')` : ''}">${e.poster ? '' : '🎭'}</div>
+    <div class="ev-body"><strong>${esc(e.name)}</strong><div class="muted">${esc(e.artist)}</div><div class="muted">${fmtDate(e.startsAt)}</div><div class="muted">${esc(e.venue)}</div>
+    <div class="price">من ${egp(Math.min(...Object.values(e.prices).map(Number)))}</div></div></div>`).join('')}</div>`;
 }
-function saveEvent(id) {
-  const db = load(), v = (k) => $('f_' + k).value;
-  if (!v('name').trim()) return alert('اكتب اسم الحفلة.');
-  const e = { id, name: v('name').trim(), artist: v('artist').trim(), venue: v('venue').trim(), startsAt: new Date(v('date')).toISOString(), status: v('status'), poster: v('poster').trim(), prices: { main: +v('pm'), upper: +v('pu') }, max: +v('max') || 6 };
-  const i = db.events.findIndex((x) => x.id === id); if (i >= 0) db.events[i] = e; else db.events.push(e);
-  save(db); editing = null; events();
+
+function eventView(id) {
+  const db = load(), ev = db.events.find((e) => e.id === id && e.status === 'published');
+  if (!ev) { app.innerHTML = '<div class="notice">الحفلة غير موجودة.</div>'; return; }
+  st.ev = ev.id;
+  app.innerHTML = `<a href="#/" class="muted">← كل الحفلات</a><h1>${esc(ev.name)}</h1>
+  <p class="muted">${esc(ev.artist)} · ${esc(ev.venue)} · ${fmtDate(ev.startsAt)}</p>
+  <div class="layout"><section class="panel"><div class="tabs">
+    ${Object.entries(FLOORS).map(([k, f]) => `<button class="tab" id="tab-${k}" onclick="setFloor('${k}')">${f.name} · ${f.counts.reduce((a, b) => a + b, 0)} مقعد · ${egp(ev.prices[k])}</button>`).join('')}</div>
+    <div class="stage">المسرح · STAGE</div>
+    <div class="legend"><span><i class="dot" style="background:#bfc7d2"></i>متاح</span><span><i class="dot" style="background:#e94350"></i>اختيارك</span><span><i class="dot" style="background:#46536a"></i>محجوز</span></div>
+    <div class="map" id="map"></div></section>
+  <aside class="panel side"><h2>ملخص الحجز</h2><div id="sum"></div>
+    <label>الاسم<input id="nm" value="${esc(st.name)}" oninput="st.name=this.value"></label>
+    <label>رقم الموبايل<input id="ph" inputmode="tel" dir="ltr" value="${esc(st.phone)}" oninput="st.phone=this.value"></label>
+    <button class="primary full" onclick="startOrder()">متابعة للدفع</button>
+    <button class="full" style="margin-top:8px" onclick="st.sel=[];drawMap()">إلغاء الاختيارات</button>
+    <p class="small muted">الحد الأقصى ${ev.max} تذاكر للطلب. بعد المتابعة هتتحجز المقاعد 10 دقائق لحد ما تكمل الدفع.</p></aside></div>`;
+  drawMap();
 }
-function delEvent(id) { const db = load(); if (db.orders.some((o) => o.eventId === id && ['approved', 'pending'].includes(effStatus(o)))) return alert('عليها طلبات مؤكدة أو قيد المراجعة. خليها مسودة بدل الحذف.'); if (!confirm('تحذف الحفلة؟')) return; db.events = db.events.filter((e) => e.id !== id); save(db); events(); }
-function settings() {
-  const p = load().pay;
-  $('view').innerHTML = `<section class="panel" style="max-width:640px"><h2>بيانات الدفع</h2>
-  <label>رقم الكاش / المحفظة<input id="s_cash" dir="ltr" value="${esc(p.cash)}"></label><label>رقم انستا باي<input id="s_insta" dir="ltr" value="${esc(p.instapay)}"></label>
-  <label>واتساب الدعم (اختياري)<input id="s_wa" dir="ltr" value="${esc(p.whatsapp)}"></label><label>تعليمات تظهر للعميل<textarea id="s_note" rows="3">${esc(p.note)}</textarea></label>
-  <label>الرقم السري للوحة الإدارة<input id="s_pin" value="${esc(load().pin)}"></label><button class="primary" onclick="saveSettings()">حفظ</button></section>`;
+function setFloor(f) { st.floor = f; drawMap(); }
+function drawMap() {
+  const db = load(), ev = db.events.find((e) => e.id === st.ev); if (!ev || !$('map')) return;
+  const taken = takenSeats(db, ev.id), f = FLOORS[st.floor];
+  st.sel = st.sel.filter((s) => !taken.has(s));
+  Object.keys(FLOORS).forEach((k) => $('tab-' + k).classList.toggle('active', k === st.floor));
+  $('map').innerHTML = f.rows.map((r, i) => {
+    const c = f.counts[i], nums = Array.from({ length: c }, (_, j) => j + 1), a = Math.ceil(c * .34), b = Math.ceil(c * .66);
+    const seat = (n) => { const id = `${st.floor}-${r}-${n}`, busy = taken.has(id), on = st.sel.includes(id);
+      return `<button class="seat ${busy ? 'occupied' : on ? 'selected' : ''}" ${busy ? 'disabled' : ''} title="صف ${r} · كرسي ${n}" onclick="toggle('${id}')">${n}</button>`; };
+    return `<div class="row"><div class="rowlabel">${r}</div><div class="blocks">${[nums.slice(0, a), nums.slice(a, b), nums.slice(b)].map((x) => `<div class="block">${x.map(seat).join('')}</div>`).join('')}</div></div>`;
+  }).join('');
+  const total = st.sel.reduce((s, id) => s + seatPrice(ev, id), 0);
+  $('sum').innerHTML = `<div class="metric"><span>المقاعد المختارة</span><strong>${st.sel.length}</strong></div>
+    ${st.sel.map((id) => `<div class="metric"><span>${seatLabel(id)}</span><strong>${egp(seatPrice(ev, id))}</strong></div>`).join('')}
+    <div class="metric"><span>الإجمالي</span><strong style="font-size:22px">${egp(total)}</strong></div>`;
 }
-function saveSettings() {
-  const db = load(); db.pay = { cash: $('s_cash').value.trim(), instapay: $('s_insta').value.trim(), whatsapp: $('s_wa').value.trim(), note: $('s_note').value.trim() };
-  if ($('s_pin').value.trim().length >= 4) db.pin = $('s_pin').value.trim(); else return alert('الرقم السري 4 خانات على الأقل.');
-  save(db); alert('تم الحفظ ✅');
+function toggle(id) {
+  const ev = load().events.find((e) => e.id === st.ev), i = st.sel.indexOf(id);
+  if (i >= 0) st.sel.splice(i, 1); else { if (st.sel.length >= ev.max) return alert(`الحد الأقصى ${ev.max} تذاكر للطلب.`); st.sel.push(id); }
+  drawMap();
 }
-function scan() {
-  $('view').innerHTML = `<section class="panel" style="max-width:560px"><h2>فحص التذاكر</h2><label>اكتب كود التذكرة (أو امسحه بقارئ باركود)<input id="code" dir="ltr" placeholder="TKT-XXXXXXXXXX" onkeydown="if(event.key==='Enter')check()" autofocus></label><button class="primary full" onclick="check()">فحص</button><div id="out"></div></section>`;
+function startOrder() {
+  const db = load(), ev = db.events.find((e) => e.id === st.ev);
+  if (!st.sel.length) return alert('اختار مقعدًا واحدًا على الأقل.');
+  if (st.name.trim().length < 2) return alert('اكتب الاسم.');
+  if (!/^[0-9+\s-]{8,15}$/.test(st.phone.trim())) return alert('اكتب رقم موبايل صحيح.');
+  const taken = takenSeats(db, ev.id);
+  if (st.sel.some((s) => taken.has(s))) { drawMap(); return alert('مقعد من اللي اخترتهم اتحجز. اختار تاني.'); }
+  const o = { id: rid(6), eventId: ev.id, seats: [...st.sel], total: st.sel.reduce((s, x) => s + seatPrice(ev, x), 0), name: st.name.trim(), phone: st.phone.trim(),
+    status: 'hold', createdAt: Date.now(), holdUntil: Date.now() + HOLD_MS, method: null, ref: '', tickets: [] };
+  db.orders.push(o); save(db); st.sel = []; location.hash = '#/order/' + o.id;
 }
-function check() {
-  const code = $('code').value.trim().toUpperCase(), db = load(); let hit = null, ord = null;
-  db.orders.forEach((o) => (o.tickets || []).forEach((t) => { if (t.code === code) { hit = t; ord = o; } }));
-  const out = $('out'), box = (bg, t, sub) => (out.innerHTML = `<div class="result" style="background:${bg}">${t}<div class="small" style="font-weight:normal">${sub || ''}</div></div>`);
-  if (!hit) box('#5a1f2a', '❌ تذكرة غير صحيحة');
-  else if (hit.used) box('#7a4a10', '⚠️ التذكرة مستخدمة قبل كده', `${seatLabel(hit.seat)} · ${new Date(hit.usedAt).toLocaleString('ar-EG')}`);
-  else { hit.used = true; hit.usedAt = Date.now(); save(db); box('#14532d', '✅ تذكرة صحيحة', `${seatLabel(hit.seat)} · ${esc(ord.name)}`); }
-  $('code').value = ''; $('code').focus();
+
+function orderView(id) {
+  const db = load(), o = db.orders.find((x) => x.id === id);
+  if (!o) { app.innerHTML = '<div class="notice">الطلب غير موجود.</div>'; return; }
+  const ev = db.events.find((e) => e.id === o.eventId) || { name: '—' }, s = effStatus(o), p = db.pay;
+  const wa = p.whatsapp ? `<a class="btn" target="_blank" href="https://wa.me/${p.whatsapp.replace(/\D/g, '').replace(/^0/, '20')}">واتساب الدعم</a>` : '';
+  let body = '';
+  if (s === 'hold') body = `<div class="timer"><div class="muted small">الوقت المتبقي للدفع</div><div class="time" id="clk">--:--</div></div>
+    <h2>طرق الدفع</h2><div class="notice">${esc(p.note)}<br><b>المبلغ المطلوب: ${egp(o.total)}</b></div>
+    ${[['كاش / محفظة', p.cash, 'cash'], ['انستا باي', p.instapay, 'instapay']].filter((x) => x[1]).map((x) => `<div class="pay"><div><strong>${x[0]}</strong><div class="num">${esc(x[1])}</div></div><button onclick="copyText('${esc(x[1])}',this)">نسخ الرقم</button></div>`).join('')}
+    <label>حولت بأنهي طريقة؟<select id="mt"><option value="cash">كاش / محفظة</option><option value="instapay">انستا باي</option></select></label>
+    <label>رقم العملية أو الرقم اللي حولت منه<input id="rf" dir="ltr" placeholder="مثال: 01xxxxxxxxx أو رقم المرجع"></label>
+    <button class="primary full" onclick="submitPay('${o.id}')">أكدت التحويل</button>
+    <button class="full" style="margin-top:8px" onclick="cancelOrder('${o.id}')">إلغاء الطلب</button>`;
+  else if (s === 'pending') body = `<div class="notice">تم استلام طلبك ✅ هنراجع التحويل ونأكد الحجز قريب. احتفظ بكود الطلب: <b>${o.id}</b> وارجع صفحة "تذاكري" تشوف التذاكر بعد التأكيد.</div>${wa}`;
+  else if (s === 'approved') body = `<div class="notice" style="color:#86efac">تم تأكيد الحجز 🎉 دي تذاكرك:</div><div class="tickets">${o.tickets.map((t) => `<div class="ticket"><b>${esc(ev.name)}</b><div>${seatLabel(t.seat)}</div><div class="qr" data-code="${t.code}"></div><code>${t.code}</code></div>`).join('')}</div>`;
+  else if (s === 'rejected') body = `<div class="notice" style="color:#fca5a5">اترفض الطلب${o.reason ? ': ' + esc(o.reason) : ''}. ممكن تحجز تاني أو تتواصل مع الدعم.</div>${wa}`;
+  else body = `<div class="notice" style="color:#fca5a5">انتهت مدة الحجز والمقاعد رجعت متاحة. <a href="#/event/${o.eventId}">احجز تاني</a></div>`;
+  app.innerHTML = `<a href="#/" class="muted">← الرئيسية</a><h1>طلب ${o.id} <span class="badge b-${s}">${statusLabel[s]}</span></h1>
+  <div class="layout"><section class="panel">${body}</section>
+  <aside class="panel side"><h2>${esc(ev.name)}</h2>${o.seats.map((x) => `<div class="metric"><span>${seatLabel(x)}</span><strong>${egp(seatPrice(ev, x))}</strong></div>`).join('')}
+  <div class="metric"><span>الإجمالي</span><strong>${egp(o.total)}</strong></div><div class="metric"><span>الاسم</span><strong>${esc(o.name)}</strong></div><div class="metric"><span>الموبايل</span><strong dir="ltr">${esc(o.phone)}</strong></div></aside></div>`;
+  drawQRs(app);
+  if (s === 'hold') { const tick = () => { const left = Math.max(0, Math.ceil((o.holdUntil - Date.now()) / 1000)); if ($('clk')) $('clk').textContent = String(Math.floor(left / 60)).padStart(2, '0') + ':' + String(left % 60).padStart(2, '0'); if (!left) route(); }; tick(); st.timer = setInterval(tick, 500); }
 }
-render();
+function submitPay(id) {
+  const db = load(), o = db.orders.find((x) => x.id === id), ref = $('rf').value.trim();
+  if (effStatus(o) !== 'hold') return route();
+  if (ref.length < 4) return alert('اكتب رقم العملية أو الرقم اللي حولت منه.');
+  o.method = $('mt').value; o.ref = ref; o.status = 'pending'; o.paidAt = Date.now(); save(db); route();
+}
+function cancelOrder(id) { if (!confirm('تلغي الطلب؟')) return; const db = load(); db.orders.find((x) => x.id === id).status = 'expired'; db.orders.find((x) => x.id === id).holdUntil = 0; save(db); location.hash = '#/'; }
+
+function ticketsView() {
+  app.innerHTML = `<h1>تذاكري</h1><section class="panel"><label>اكتب رقم الموبايل أو كود الطلب<input id="q" dir="ltr" onkeydown="if(event.key==='Enter')findOrders()"></label><button class="primary" onclick="findOrders()">بحث</button><div id="res"></div></section>`;
+}
+function findOrders() {
+  const q = $('q').value.trim().toUpperCase().replace(/\s/g, ''); if (!q) return;
+  const db = load(), list = db.orders.filter((o) => o.id === q || o.phone.replace(/\s/g, '') === q);
+  $('res').innerHTML = list.length ? list.map((o) => { const ev = db.events.find((e) => e.id === o.eventId) || { name: '—' }, s = effStatus(o);
+    return `<div class="pay"><div><strong>${esc(ev.name)}</strong><div class="muted small">${o.id} · ${o.seats.length} مقعد · ${egp(o.total)}</div></div><div><span class="badge b-${s}">${statusLabel[s]}</span> <a class="btn" href="#/order/${o.id}">فتح</a></div></div>`; }).join('')
+    : '<div class="notice">مفيش طلبات بالبيانات دي.</div>';
+}
+route();
 </script></body></html>
